@@ -1,0 +1,52 @@
+name: Deploy — ZFX Cloud
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Deploy para VPS
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/zfxcloud
+            git pull origin main
+            docker compose -f infra/docker-compose.prod.yml build --no-cache
+            docker compose -f infra/docker-compose.prod.yml up -d
+            docker compose -f infra/docker-compose.prod.yml exec api node -e "
+              const { execSync } = require('child_process');
+              execSync('npx prisma migrate deploy', { stdio: 'inherit' });
+            "
+            docker image prune -f
+            echo "✅ Deploy concluído"

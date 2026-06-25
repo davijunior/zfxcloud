@@ -1,0 +1,41 @@
+version: '3.9'
+
+# ─── ZFX Cloud — Ambiente de Desenvolvimento ──────────────────────────────────
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: zfxcloud-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zfxcloud
+      POSTGRES_USER: zfx
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zfxdev123}
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U zfx -d zfxcloud']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: zfxcloud-redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+  redis_data:

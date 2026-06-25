@@ -1,0 +1,133 @@
+version: '3.9'
+
+# ─── ZFX Cloud — Produção (VPS) ───────────────────────────────────────────────
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: zfxcloud-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: zfxcloud
+      POSTGRES_USER: zfx
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U zfx -d zfxcloud']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: zfxcloud-redis
+    restart: always
+    command: redis-server --requirepass ${REDIS_PASSWORD} --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - internal
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    container_name: zfxcloud-api
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://zfx:${POSTGRES_PASSWORD}@postgres:5432/zfxcloud
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      INFINITEPAY_CLIENT_ID: ${INFINITEPAY_CLIENT_ID}
+      INFINITEPAY_CLIENT_SECRET: ${INFINITEPAY_CLIENT_SECRET}
+      INFINITEPAY_WEBHOOK_SECRET: ${INFINITEPAY_WEBHOOK_SECRET}
+      INFINITEPAY_ENV: production
+      HOSTINGER_API_TOKEN: ${HOSTINGER_API_TOKEN}
+      API_CORS_ORIGINS: https://painel.zfxsoftware.cloud,https://admin.zfxsoftware.cloud
+    networks:
+      - internal
+      - web
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.http.routers.api.rule=Host(`api.zfxsoftware.cloud`)'
+      - 'traefik.http.routers.api.tls.certresolver=letsencrypt'
+      - 'traefik.http.services.api.loadbalancer.server.port=3001'
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    container_name: zfxcloud-web
+    restart: always
+    depends_on: [api]
+    environment:
+      NEXT_PUBLIC_API_URL: https://api.zfxsoftware.cloud
+    networks:
+      - web
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.http.routers.web.rule=Host(`painel.zfxsoftware.cloud`)'
+      - 'traefik.http.routers.web.tls.certresolver=letsencrypt'
+      - 'traefik.http.services.web.loadbalancer.server.port=3000'
+
+  admin:
+    build:
+      context: ..
+      dockerfile: apps/admin/Dockerfile
+    container_name: zfxcloud-admin
+    restart: always
+    depends_on: [api]
+    environment:
+      NEXT_PUBLIC_API_URL: https://api.zfxsoftware.cloud
+    networks:
+      - web
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.http.routers.admin.rule=Host(`admin.zfxsoftware.cloud`)'
+      - 'traefik.http.routers.admin.tls.certresolver=letsencrypt'
+      - 'traefik.http.services.admin.loadbalancer.server.port=3002'
+
+  traefik:
+    image: traefik:v3.0
+    container_name: zfxcloud-traefik
+    restart: always
+    command:
+      - '--api.dashboard=false'
+      - '--providers.docker=true'
+      - '--providers.docker.exposedbydefault=false'
+      - '--entrypoints.web.address=:80'
+      - '--entrypoints.websecure.address=:443'
+      - '--certificatesresolvers.letsencrypt.acme.email=leonarman01@gmail.com'
+      - '--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json'
+      - '--certificatesresolvers.letsencrypt.acme.tlschallenge=true'
+      - '--entrypoints.web.http.redirections.entrypoint.to=websecure'
+      - '--entrypoints.web.http.redirections.entrypoint.scheme=https'
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - letsencrypt:/letsencrypt
+    networks:
+      - web
+
+networks:
+  internal:
+    internal: true
+  web:
+    external: true
+
+volumes:
+  postgres_data:
+  redis_data:
+  letsencrypt:

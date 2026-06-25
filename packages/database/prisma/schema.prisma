@@ -1,0 +1,398 @@
+// ─── ZFX Cloud — Prisma Schema ────────────────────────────────────────────────
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../src/generated/client"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENUMERAÇÕES
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum Role {
+  CLIENT
+  ADMIN       // sub_admin — acesso apenas a clientes atribuídos pelo MAIN_ADMIN
+  MAIN_ADMIN  // acesso total a todos os clientes e configurações
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+  EXPIRED
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum HostingStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING
+}
+
+enum DomainStatus {
+  ACTIVE
+  EXPIRING_SOON
+  EXPIRED
+  TRANSFERRING
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_CLIENT
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum PaymentMethod {
+  PIX
+  CREDIT_CARD
+  BOLETO
+}
+
+enum ServiceStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+  EXPIRED
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// USUÁRIOS
+// ─────────────────────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  phone        String?
+  document     String?
+  role         Role     @default(CLIENT)
+  passwordHash String
+  avatarUrl    String?
+  isActive     Boolean  @default(true)
+  // Clientes importados da Hostinger ficam pendingInvite=true até admin enviar acesso
+  pendingInvite Boolean @default(false)
+  lastLoginAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscription    Subscription?
+  invoices        Invoice[]
+  tickets         SupportTicket[]
+  domains         Domain[]
+  hostingAccounts HostingAccount[]
+  refreshTokens   RefreshToken[]
+  auditLogs       AuditLog[]
+  services        ClientService[]
+  // Sub_admin → clientes atribuídos a ele
+  adminAccess     AdminClientAccess[] @relation("AdminAssigns")
+  // Cliente → sub_admins que têm acesso a ele
+  clientAccess    AdminClientAccess[] @relation("ClientAssigned")
+
+  @@index([email])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  userAgent String?
+  ipAddress String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CONTROLE DE ACESSO — sub_admin ↔ cliente
+// ─────────────────────────────────────────────────────────────────────────────
+
+model AdminClientAccess {
+  adminId   String
+  clientId  String
+  createdAt DateTime @default(now())
+
+  admin  User @relation("AdminAssigns",   fields: [adminId],  references: [id], onDelete: Cascade)
+  client User @relation("ClientAssigned", fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@id([adminId, clientId])
+  @@index([adminId])
+  @@map("admin_client_access")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CATÁLOGO DE SERVIÇOS ZFX (cotas)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model ZfxService {
+  id           String    @id @default(cuid())
+  name         String    // "Nuvem ZFX", "CRM ZFX"
+  slug         String    @unique
+  description  String?
+  priceInCents Int
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+
+  clientServices ClientService[]
+
+  @@map("zfx_services")
+}
+
+// Cotas contratadas por cada cliente
+model ClientService {
+  id        String        @id @default(cuid())
+  userId    String
+  serviceId String
+  status    ServiceStatus @default(ACTIVE)
+  startDate DateTime      @default(now())
+  endDate   DateTime?
+  metadata  Json?         // dados extras por serviço (ex: URL do CRM, subdomínio)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  service ZfxService @relation(fields: [serviceId], references: [id])
+
+  @@unique([userId, serviceId])
+  @@index([userId])
+  @@map("client_services")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PLANOS E ASSINATURAS
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Plan {
+  id            String   @id @default(cuid())
+  name          String
+  slug          String   @unique
+  description   String?
+  priceInCents  Int
+  periodDays    Int
+  supportHours  Int
+  diskGB        Float
+  emailAccounts Int
+  maxDomains    Int      @default(1)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id        String             @id @default(cuid())
+  userId    String             @unique
+  planId    String
+  status    SubscriptionStatus @default(ACTIVE)
+  startDate DateTime
+  endDate   DateTime
+  autoRenew Boolean            @default(true)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan     Plan      @relation(fields: [planId], references: [id])
+  invoices Invoice[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("subscriptions")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PAGAMENTOS / FATURAS
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Invoice {
+  id                String        @id @default(cuid())
+  userId            String
+  subscriptionId    String
+  amountInCents     Int
+  status            InvoiceStatus @default(PENDING)
+  paymentMethod     PaymentMethod?
+  dueDate           DateTime
+  paidAt            DateTime?
+  infinitePayId     String?       @unique
+  infinitePayStatus String?
+  pixCode           String?       @db.Text
+  pixQrCode         String?       @db.Text
+  boletoCode        String?       @db.Text
+  boletoUrl         String?
+  receiptUrl        String?
+  description       String?
+  periodStart       DateTime?
+  periodEnd         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  user         User         @relation(fields: [userId], references: [id])
+  subscription Subscription @relation(fields: [subscriptionId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@index([dueDate])
+  @@map("invoices")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HOSPEDAGEM
+// ─────────────────────────────────────────────────────────────────────────────
+
+model HostingAccount {
+  id               String        @id @default(cuid())
+  userId           String
+  label            String
+  primaryDomain    String
+  hostingerPlanId  String?
+  hostingerUsername String?
+  diskUsedMB       Float         @default(0)
+  diskLimitMB      Float
+  bandwidthUsedMB  Float         @default(0)
+  bandwidthLimitMB Float
+  phpVersion       String?
+  status           HostingStatus @default(ACTIVE)
+  lastSyncAt       DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  user   User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emails EmailAccount[]
+
+  @@index([userId])
+  @@map("hosting_accounts")
+}
+
+model EmailAccount {
+  id               String   @id @default(cuid())
+  hostingAccountId String
+  address          String   @unique
+  displayName      String?
+  diskUsedMB       Float    @default(0)
+  diskLimitMB      Float    @default(500)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  hostingAccount HostingAccount @relation(fields: [hostingAccountId], references: [id], onDelete: Cascade)
+
+  @@index([hostingAccountId])
+  @@map("email_accounts")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DOMÍNIOS
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Domain {
+  id             String       @id @default(cuid())
+  userId         String
+  name           String       @unique
+  registrar      String?
+  status         DomainStatus @default(ACTIVE)
+  expiresAt      DateTime?
+  autoRenew      Boolean      @default(true)
+  transferLocked Boolean      @default(true)
+  dnsRecords     Json?
+  notes          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("domains")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SUPORTE
+// ─────────────────────────────────────────────────────────────────────────────
+
+model SupportTicket {
+  id         String         @id @default(cuid())
+  userId     String
+  subject    String
+  status     TicketStatus   @default(OPEN)
+  priority   TicketPriority @default(MEDIUM)
+  hoursUsed  Float          @default(0)
+  assignedTo String?
+  resolvedAt DateTime?
+  closedAt   DateTime?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  user     User            @relation(fields: [userId], references: [id])
+  messages TicketMessage[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("support_tickets")
+}
+
+model TicketMessage {
+  id         String   @id @default(cuid())
+  ticketId   String
+  authorId   String
+  authorRole Role
+  body       String   @db.Text
+  isInternal Boolean  @default(false)
+  readAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+  @@map("ticket_messages")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AUDITORIA
+// ─────────────────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
